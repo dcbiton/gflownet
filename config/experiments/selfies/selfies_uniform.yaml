@@ -9,7 +9,7 @@ defaults:
 
 # Environment
 env:
-  source_readable: "<source>"
+  source_readable: ""
 
 # Buffer
 buffer:
@@ -45,8 +45,8 @@ logger:
   run_name: "Selfies Uniform default"
   tags: 
     - gflownet
-    - grid
-    - corners
+    - selfies
+    - composite-sequence
 
 # Evaluator
 evaluator:
@@ -59,4 +59,4 @@ evaluator:
 # Hydra
 hydra:
   run:
-    dir: ${user.logdir.root}/selfies/selfies/${now:%Y-%m-%d_%H-%M-%S_%f}
+    dir: ${user.logdir.root}/composite/sequence/selfies/${now:%Y-%m-%d_%H-%M-%S_%f}
