@@ -37,6 +37,22 @@ class Sentence(Sequence):
             **kwargs,
         )
 
+    def states2proxy(self, states: List[Dict]) -> List[str]:
+        word_env = self._get_env_unique(0)
+        sentences = []
+        for state in states:
+            words = []
+            for key in state["_indices"]:
+                substate = self._get_substate(state, key)
+                letters = [
+                    word_env.idx2token[int(idx)]
+                    for idx in substate
+                    if int(idx) != word_env.pad_idx
+                ]
+                words.append("".join(letters).lower())
+            sentences.append(" ".join(words))
+        return sentences
+
     def state2readable(self, state: Optional[Dict] = None) -> str:
         """Converts a state into a human-readable representation."""
         state = self._get_state(state)
