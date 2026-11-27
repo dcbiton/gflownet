@@ -1,0 +1,10 @@
+defaults:
+  - base
+
+_target_: gflownet.proxy.translation.Translation
+
+source: "Il ne fait pas froid, parce qu'il ne neige pas"
+anchor: source
+token_separator: ""
+space_token: "_"
+vocabulary: null
