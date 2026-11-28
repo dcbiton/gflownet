@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 
 import torch
 from torchtyping import TensorType
@@ -19,6 +19,10 @@ class Translation(Proxy):
         token_separator: str = "",  # "" for letter tokens, " " for word tokens
         space_token: Optional[str] = None,  # e.g. "_" if the env's space is not " "
         vocabulary: Optional[Union[str, List[str]]] = None,  # word list or path; others score 0
+        encoder_device: str = "auto",  # "auto" = cuda if available, else cpu
+        fp16: bool = True,  # half precision for the encoder (only used on cuda)
+        encode_batch_size: int = 256,
+        cache_size: int = 1_000_000,  # max number of cached sentences (0 = no cache)
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -33,7 +37,16 @@ class Translation(Proxy):
             with open(vocabulary) as f:
                 vocabulary = [line.strip() for line in f if line.strip()]
         self.vocabulary = {w.lower() for w in vocabulary} if vocabulary else None
-        self.encoder = SentenceTransformer(encoder, device=str(self.device))
+
+        if encoder_device == "auto":
+            encoder_device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.encoder_device = torch.device(encoder_device)
+        self.encoder = SentenceTransformer(encoder, device=str(self.encoder_device))
+        if fp16 and self.encoder_device.type == "cuda":
+            self.encoder.half()
+        self.encode_batch_size = encode_batch_size
+        self.cache_size = cache_size
+        self._cache: Dict[str, float] = {}
         self.anchor_embeddings = self._embed(self._anchor_texts())
 
     def setup(self, env=None):
@@ -57,25 +70,50 @@ class Translation(Proxy):
         Returns
         -------
         A vector with the shifted cosine (cos + 1, in [0, 2]) of each sentence.
+        Sentences with a word outside the vocabulary score 0.
         """
         sentences = [self._to_string(s) for s in self._to_token_lists(states)]
-        embeddings = self._embed(sentences)  # (batch, dim), L2-normalised
-        cos = embeddings @ self.anchor_embeddings.T  # (batch, n_anchors)
+        cos = [-1.0] * len(sentences)  # -1 = invalid -> 0 after the shift
+
+        # Embed only valid sentences that are not cached yet, all in one call
+        to_embed = []
+        for i, sentence in enumerate(sentences):
+            if not self._is_valid(sentence):
+                continue
+            if sentence in self._cache:
+                cos[i] = self._cache[sentence]
+            else:
+                to_embed.append(i)
+        if to_embed:
+            unique = list(dict.fromkeys(sentences[i] for i in to_embed))
+            scores = self._cosine(unique).tolist()
+            new = dict(zip(unique, scores))
+            for i in to_embed:
+                cos[i] = new[sentences[i]]
+            if self.cache_size > 0:
+                if len(self._cache) + len(new) > self.cache_size:
+                    self._cache.clear()
+                self._cache.update(new)
+
+        score = torch.tensor(cos) + 1.0  # shift [-1, 1] -> [0, 2]
+        return tfloat(score, device=self.device, float_type=self.float)
+
+    def _is_valid(self, sentence: str) -> bool:
+        words = sentence.lower().split()
+        if not words:
+            return False
+        if self.vocabulary is None:
+            return True
+        return all(w in self.vocabulary for w in words)
+
+    def _cosine(self, sentences: List[str]) -> torch.Tensor:
+        embeddings = self._embed(sentences)  # (n, dim), L2-normalised
+        cos = embeddings @ self.anchor_embeddings.T  # (n, n_anchors)
         if self.anchor == "both" and self.references:
             cos = torch.stack([cos[:, 0], cos[:, 1:].max(dim=1).values]).mean(0)
         else:
             cos = cos.max(dim=1).values
-        if self.vocabulary is not None:
-            # letter-level generation can spell gibberish that still embeds close to
-            # the source; give the minimum cosine (-1) to any sentence containing a
-            # word not in the vocabulary, so it scores 0 after the shift
-            valid = torch.tensor(
-                [all(w in self.vocabulary for w in s.lower().split()) for s in sentences],
-                device=cos.device,
-            )
-            cos = torch.where(valid, cos, torch.full_like(cos, -1.0))
-        score = cos + 1.0  # shift [-1, 1] -> [0, 2]
-        return tfloat(score, device=self.device, float_type=self.float)
+        return cos.float().cpu()
 
     def _anchor_texts(self) -> List[str]:
         if self.anchor == "source":
@@ -85,9 +123,14 @@ class Translation(Proxy):
         return [self.source] + self.references
 
     def _embed(self, texts: List[str]) -> torch.Tensor:
-        return self.encoder.encode(
-            texts, convert_to_tensor=True, normalize_embeddings=True
-        ).to(self.device)
+        with torch.inference_mode():
+            return self.encoder.encode(
+                texts,
+                batch_size=self.encode_batch_size,
+                convert_to_tensor=True,
+                normalize_embeddings=True,
+                show_progress_bar=False,
+            )
 
     def _to_token_lists(self, states) -> List[List[str]]:
         if torch.is_tensor(states):
