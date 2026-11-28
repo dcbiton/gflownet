@@ -1,0 +1,87 @@
+# @package _global_
+
+defaults:
+   - override /env: sentence
+   - override /gflownet: trajectorybalance
+   - override /loss: trajectorybalance
+   - override /proxy: translation
+   - override /logger: wandb
+
+# Environment
+env:
+  # "it is not cold because it is not snowing today" has 10 words
+  max_sequence_length: 10
+  left_only: False
+  right_only: False
+
+# Buffer
+buffer:
+  train: null
+  test:
+    type: random
+    n: 1000
+  replay_criterion: reward
+  reject_duplicate_trajectories: false
+  diversity_check_value_similarity: 0.1
+
+# Proxy
+proxy:
+  source: "Il ne fait pas froid, parce qu'il ne neige pas."
+  vocabulary: ${hydra:runtime.cwd}/gflownet/utils/scrabble/vocabulary_en
+  reward_function: power
+  reward_function_kwargs:
+    beta: 10.0
+  reward_min: 1e-8
+  do_clip_rewards: True
+
+# GFlowNet hyperparameters
+gflownet:
+  random_action_prob: 0.1
+  optimizer:
+    batch_size:
+      forward: 100
+      backward_replay_reward: 0
+      backward_replay_loss: 0
+    lr: 0.0001
+    z_dim: 16
+    lr_z_mult: 100
+    n_train_steps: 5000
+
+# Policy
+policy:
+  forward:
+    type: mlp
+    n_hid: 512
+    n_layers: 5
+    checkpoint: forward
+  backward:
+    type: mlp
+    n_hid: 512
+    n_layers: 5
+    shared_weights: False
+    checkpoint: backward
+
+# WandB
+logger:
+  do:
+    online: False
+  lightweight: True
+  project_name: "sentence-translation"
+  run_name: "Sentence Translation"
+  tags:
+    - gflownet
+    - composite_sequence
+    - sentence
+    - translation
+
+# Evaluator
+evaluator:
+  first_it: True
+  period: 500
+  n: 1000
+  checkpoints_period: 500
+
+# Hydra
+hydra:
+  run:
+    dir: ${user.logdir.root}/composite/sequence/translation/${now:%Y-%m-%d_%H-%M-%S_%f}
