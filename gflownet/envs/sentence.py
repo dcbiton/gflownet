@@ -2,6 +2,7 @@
 Environment to test sequence sentence using word subenv
 """
 
+import copy as pycopy
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 from gflownet.envs.base import GFlowNetEnv
@@ -36,6 +37,15 @@ class Sentence(Sequence):
             left_only=left_only,
             **kwargs,
         )
+
+    def _make_subenv_instance(self, idx_unique: int, key: int) -> GFlowNetEnv:
+        """
+        Faster version of Sequence._make_subenv_instance: a shallow copy instead of a
+        deepcopy of the Word env. reset() gives the copy its own state, done, n_actions
+        and id; the rest (action space, dictionaries, ...) is read-only and can be
+        shared.
+        """
+        return pycopy.copy(self._get_env_unique(idx_unique)).reset().set_id(key)
 
     def states2proxy(self, states: List[Dict]) -> List[str]:
         word_env = self._get_env_unique(0)
