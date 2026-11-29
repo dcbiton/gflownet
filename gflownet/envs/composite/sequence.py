@@ -835,7 +835,9 @@ class Sequence(CompositeBase):
                 self.subenvs = list(self.subenvs) + [new_subenv]
                 self.state["_envs_unique"].append(idx_unique)
                 self.state["_dones"].append(0)
-                self.state[key] = copy(new_subenv.source)
+                # Share the sub-env's own state list instead of copying its source:
+                # new_subenv was just reset, so its state is already a fresh copy.
+                self.state[key] = new_subenv.state
                 if direction == _LEFT:
                     if len(self.state["_indices"]) == 0:
                         self.state["_indices"] = [key]
@@ -890,7 +892,9 @@ class Sequence(CompositeBase):
                 # don't change the state anymore
                 # self.state["_active"] = _ACTIVE_NONE
             else:
-                self._set_substate(key, subenv.state)
+                # Share the sub-env's state instead of copying it on every letter.
+                # Word.step mutates subenv.state in place, so this stays in sync.
+                self.state[key] = subenv.state
             return self.state, action, True
 
     def step_backwards(
@@ -1268,8 +1272,9 @@ class Sequence(CompositeBase):
         remaining = torch.zeros((n_states, U), dtype=self.float, device=device)
         dones = torch.zeros((n_states, M), dtype=self.float, device=device)
         pos_type = torch.zeros((n_states, M * U), dtype=self.float, device=device)
+        if n_states == 0:
+            return torch.cat([active, remaining, dones, pos_type, substates], dim=1)
 
-        # compute this before the for loop
         envs_u = [self._get_env_unique(t) for t in range(U)]
         dims_u = [e.policy_input_dim for e in envs_u]
         offsets_u = []
@@ -1278,31 +1283,62 @@ class Sequence(CompositeBase):
             offsets_u.append(off)
             off += dims_u[t] * M
 
+        active_cols = []
+        done_rows, done_cols = [], []
+        pt_rows, pt_cols = [], []
+        sub_states = [[] for _ in range(U)]
+        sub_rows = [[] for _ in range(U)]
+        sub_slots = [[] for _ in range(U)]
         for i, state in enumerate(states):
             # _ACTIVE_LEFT = -1 _ACTIVE_NONE = 0 _ACTIVE_RIGHT = 1
-            active[i, state["_active"] + 1] = 1.0
-            rem = self._remaining_bag(state)
-            if rem is not None:
-                for t in range(U):
-                    remaining[i, t] = rem.get(t, 0)
+            active_cols.append(state["_active"] + 1)
+            if self._is_fixed_bag:
+                rem = self._remaining_bag(state)
+                if rem is not None:
+                    for t in range(U):
+                        remaining[i, t] = rem.get(t, 0)
             state_dones = state["_dones"]
+            eu = state["_envs_unique"]
             for pos, key in enumerate(state["_indices"]):
-                dones[i, pos] = float(state_dones[key])
-                pos_type[i, pos * U + state["_envs_unique"][key]] = 1.0
-            # Fill substates, grouped per unique type
-            indices_unique = np.array(state["_envs_unique"])
-            for t in range(U):
-                keys = np.where(indices_unique == t)[0]
-                if len(keys) > 0:
-                    sub = (
-                        envs_u[t]
-                        .states2policy(
-                            [self._get_substate(state, int(k)) for k in keys]
-                        )
-                        .flatten()
-                    )
-                    base = offsets_u[t]
-                    substates[i, base : base + sub.shape[0]] = sub
+                if state_dones[key]:
+                    done_rows.append(i)
+                    done_cols.append(pos)
+                pt_rows.append(i)
+                pt_cols.append(pos * U + eu[key])
+            # Substates are grouped per unique type in insertion (key) order
+            counts = [0] * U
+            for key, t in enumerate(eu):
+                sub_states[t].append(state[key])
+                sub_rows[t].append(i)
+                sub_slots[t].append(counts[t])
+                counts[t] += 1
+
+        rows_all = torch.arange(n_states, device=device)
+        active[rows_all, torch.tensor(active_cols, device=device)] = 1.0
+        if done_rows:
+            dones[
+                torch.tensor(done_rows, device=device),
+                torch.tensor(done_cols, device=device),
+            ] = 1.0
+        if pt_rows:
+            pos_type[
+                torch.tensor(pt_rows, device=device),
+                torch.tensor(pt_cols, device=device),
+            ] = 1.0
+        for t in range(U):
+            if not sub_states[t]:
+                continue
+            enc = envs_u[t].states2policy(sub_states[t]).to(
+                device=device, dtype=self.float
+            )
+            rows = torch.tensor(sub_rows[t], device=device)
+            slots = torch.tensor(sub_slots[t], device=device)
+            cols = (
+                offsets_u[t]
+                + slots.unsqueeze(1) * dims_u[t]
+                + torch.arange(dims_u[t], device=device).unsqueeze(0)
+            )
+            substates[rows.unsqueeze(1), cols] = enc
 
         return torch.cat([active, remaining, dones, pos_type, substates], dim=1)
 
