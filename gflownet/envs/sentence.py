@@ -24,8 +24,12 @@ class Sentence(Sequence):
         **kwargs,
     ):
 
-        # only one subenv lol
-        subenvs = [Word()]
+        subenvs = [
+            Word(
+                device=kwargs.get("device", "cpu"),
+                float_precision=kwargs.get("float_precision", 32),
+            )
+        ]
 
         # Initialize base Sequence environment
         # CHANGE THIS LATER!
