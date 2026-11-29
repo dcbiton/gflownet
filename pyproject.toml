@@ -75,6 +75,11 @@ molecules = [
 tree = [
     "torch-geometric >=2.6.1",
 ]
+# for my translation proxy
+translation = [
+    "sentence-transformers ==5.1.2",
+    "transformers ==4.57.1",
+]
 
 [build-system]
 requires = ["poetry-core"]
